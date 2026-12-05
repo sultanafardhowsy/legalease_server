@@ -1,9 +1,11 @@
 {
-  "name": "index.js",
+  "name": "legalease-server",
   "version": "1.0.0",
-  "description": "my express server",
+  "description": "LegalEase Express API",
   "keywords": [
-    "hello"
+    "express",
+    "mongodb",
+    "stripe"
   ],
   "repository": {
     "type": "git",
@@ -14,9 +16,10 @@
   "type": "commonjs",
   "main": "index.js",
   "scripts": {
-    "test": "hellow from server",
+    "test": "echo \"No tests yet\" && exit 0",
     "start": "node index.js",
-    "dev": "node --watch index.js"
+    "dev": "node --watch index.js",
+    "seed": "node seed.js"
   },
   "dependencies": {
     "cors": "^2.8.6",
@@ -24,5 +27,8 @@
     "express": "^5.2.1",
     "mongodb": "^7.3.0",
     "stripe": "^22.2.2"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }

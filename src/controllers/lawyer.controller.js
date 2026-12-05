@@ -1,4 +1,4 @@
-const { ObjectId } = require("mongodb");
+const { toObjectId, escapeRegex } = require("../utils/helpers");
 const {
   hireRequestCollection,
   lawyerCollection,
@@ -91,15 +91,15 @@ const getLawyers = async (req, res) => {
 
     if (search) {
       query.$or = [
-        { name: { $regex: search, $options: "i" } },
-        { specialization: { $regex: search, $options: "i" } },
+        { name: { $regex: escapeRegex(search), $options: "i" } },
+        { specialization: { $regex: escapeRegex(search), $options: "i" } },
       ];
     }
 
     if (specialization && specialization !== "all") {
       const specializationFilter = {
         specialization: {
-          $regex: `^${specialization.trim()}$`,
+          $regex: `^${escapeRegex(String(specialization).trim())}$`,
           $options: "i",
         },
       };
@@ -114,12 +114,13 @@ const getLawyers = async (req, res) => {
 
     if (minFee || maxFee) {
       query.fee = {};
-      if (minFee) query.fee.$gte = Number(minFee);
-      if (maxFee) query.fee.$lte = Number(maxFee);
+      if (minFee && !Number.isNaN(Number(minFee))) query.fee.$gte = Number(minFee);
+      if (maxFee && !Number.isNaN(Number(maxFee))) query.fee.$lte = Number(maxFee);
+      if (Object.keys(query.fee).length === 0) delete query.fee;
     }
 
     if (availability && availability !== "all") {
-      query.status = availability;
+      query.status = String(availability);
     }
 
     let sortOption = { dateJoined: -1 };
@@ -128,18 +129,14 @@ const getLawyers = async (req, res) => {
     else if (sort === "newest") sortOption = { dateJoined: -1 };
 
     // Pagination: default page 1, 8 items per page
-    const currentPage = parseInt(page) || 1;
-    const currentLimit = parseInt(limit) || 8;
+    const currentPage = Math.max(parseInt(page) || 1, 1);
+    const currentLimit = Math.min(Math.max(parseInt(limit) || 8, 1), 50);
     const skip = (currentPage - 1) * currentLimit;
 
-    const totalLawyers = await lawyerCollection.countDocuments(query);
-
-    const lawyers = await lawyerCollection
-      .find(query)
-      .sort(sortOption)
-      .skip(skip)
-      .limit(currentLimit)
-      .toArray();
+    const [totalLawyers, lawyers] = await Promise.all([
+      lawyerCollection.countDocuments(query),
+      lawyerCollection.find(query).sort(sortOption).skip(skip).limit(currentLimit).toArray(),
+    ]);
 
     const normalized = lawyers.map((l) => ({
       ...l,
@@ -170,6 +167,9 @@ const createLawyerProfile = async (req, res) => {
     }
     if (id !== req.user._id.toString()) {
       return res.status(403).json({ message: "forbidden access" });
+    }
+    if (Number.isNaN(Number(fee)) || Number(fee) < 0) {
+      return res.status(400).json({ message: "Fee must be a positive number." });
     }
     const existingProfile = await lawyerCollection.findOne({ _id: id });
     if (existingProfile) {
@@ -210,10 +210,12 @@ const updateLawyerProfile = async (req, res) => {
     if (id !== req.user._id.toString()) {
       return res.status(403).json({ message: "forbidden access" });
     }
-    const result = await lawyerCollection.updateOne(
-      { _id: id },
-      { $set: { name, specialization, bio, fee: Number(fee), status, imageUrl } },
-    );
+    if (Number.isNaN(Number(fee)) || Number(fee) < 0) {
+      return res.status(400).json({ message: "Fee must be a positive number." });
+    }
+    const update = { name, specialization, bio, fee: Number(fee), imageUrl };
+    if (status) update.status = status; // don't wipe status when the form omits it
+    const result = await lawyerCollection.updateOne({ _id: id }, { $set: update });
     if (result.matchedCount === 0)
       return res.status(404).json({ message: "No active profile found matching this user ID." });
     res.status(200).json({ message: "Profile updated successfully!" });
@@ -242,7 +244,12 @@ const getLawyerProfile = async (req, res) => {
 const checkLawyerAccess = async (req, res) => {
   try {
     const { id } = req.params;
-    const user = await userCollection.findOne({ _id: new ObjectId(id) });
+    const userOid = toObjectId(id);
+    if (!userOid) return res.status(400).json({ allowed: false, message: "Invalid user id" });
+    const user = await userCollection.findOne(
+      { _id: userOid },
+      { projection: { role: 1, plan: 1 } },
+    );
     if (!user) return res.status(404).json({ allowed: false, message: "User not found" });
     if (user.role === "lawyer" && user.plan === "paid") return res.status(200).json({ allowed: true });
     return res.status(200).json({ allowed: false, message: "Account not activated" });

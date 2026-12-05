@@ -1,4 +1,4 @@
-const { ObjectId } = require("mongodb");
+const { toObjectId } = require("../utils/helpers");
 const {
   commentCollection,
   hireRequestCollection,
@@ -8,9 +8,9 @@ const {
 // POST /api/comments
 const createComment = async (req, res) => {
   try {
-    const { lawyerId, userName, userImage, text } = req.body;
+    const { lawyerId, text } = req.body;
     const userId = req.user._id.toString();
-    if (!lawyerId || !text) {
+    if (!lawyerId || typeof text !== "string" || !text.trim()) {
       return res.status(400).json({ message: "Missing required comment fields." });
     }
     const hasHired = await hireRequestCollection.findOne({ userId, lawyerId, status: "paid" });
@@ -23,9 +23,10 @@ const createComment = async (req, res) => {
     const newComment = {
       lawyerId,
       userId,
-      userName: userName || "Anonymous Client",
-      userImage: userImage || null,
-      text,
+      // Name and image come from the signed-in account, never from the request body
+      userName: req.user.name || "Anonymous Client",
+      userImage: req.user.image || null,
+      text: text.trim(),
       createdAt: new Date(),
       updatedAt: new Date(),
     };
@@ -60,12 +61,15 @@ const getClientComments = async (req, res) => {
       return res.status(403).json({ message: "forbidden access" });
     }
     const comments = await commentCollection.find({ userId }).toArray();
-    const enriched = await Promise.all(
-      comments.map(async (comment) => {
-        const lawyer = await lawyerCollection.findOne({ _id: comment.lawyerId });
-        return { ...comment, lawyerName: lawyer?.name || "Unknown Professional" };
-      }),
-    );
+    const lawyerIds = [...new Set(comments.map((c) => c.lawyerId))];
+    const lawyers = await lawyerCollection
+      .find({ _id: { $in: lawyerIds } }, { projection: { name: 1 } })
+      .toArray();
+    const nameById = Object.fromEntries(lawyers.map((l) => [l._id.toString(), l.name]));
+    const enriched = comments.map((comment) => ({
+      ...comment,
+      lawyerName: nameById[comment.lawyerId] || "Unknown Professional",
+    }));
     res.status(200).json(enriched);
   } catch (error) {
     console.error("Error:", error);
@@ -90,16 +94,18 @@ const patchComment = async (req, res) => {
     const { id } = req.params;
     const { text } = req.body;
     const userId = req.user._id.toString();
-    if (!text || text.trim() === "") {
+    if (typeof text !== "string" || text.trim() === "") {
       return res.status(400).json({ message: "Comment text cannot be empty." });
     }
-    const comment = await commentCollection.findOne({ _id: new ObjectId(id) });
+    const commentOid = toObjectId(id);
+    if (!commentOid) return res.status(400).json({ message: "Invalid comment id." });
+    const comment = await commentCollection.findOne({ _id: commentOid });
     if (!comment) return res.status(404).json({ message: "Comment not found." });
     if (comment.userId !== userId)
       return res.status(403).json({ message: "Unauthorized. You can only edit your own reviews." });
     await commentCollection.updateOne(
-      { _id: new ObjectId(id) },
-      { $set: { text, updatedAt: new Date() } },
+      { _id: commentOid },
+      { $set: { text: text.trim(), updatedAt: new Date() } },
     );
     res.status(200).json({ message: "Comment updated successfully." });
   } catch (error) {
@@ -113,9 +119,14 @@ const putComment = async (req, res) => {
     const { id } = req.params;
     const { text } = req.body;
     const userId = req.user._id.toString();
+    if (typeof text !== "string" || text.trim() === "") {
+      return res.status(400).json({ message: "Comment text cannot be empty." });
+    }
+    const commentOid = toObjectId(id);
+    if (!commentOid) return res.status(400).json({ message: "Invalid comment id." });
     const result = await commentCollection.updateOne(
-      { _id: new ObjectId(id), userId },
-      { $set: { text, updatedAt: new Date() } },
+      { _id: commentOid, userId },
+      { $set: { text: text.trim(), updatedAt: new Date() } },
     );
     if (result.matchedCount === 0)
       return res.status(403).json({ message: "Unauthorized or comment not found." });
@@ -130,13 +141,15 @@ const deleteComment = async (req, res) => {
   try {
     const { id } = req.params;
     const userId = req.user._id.toString();
-    const comment = await commentCollection.findOne({ _id: new ObjectId(id) });
+    const commentOid = toObjectId(id);
+    if (!commentOid) return res.status(400).json({ message: "Invalid comment id." });
+    const comment = await commentCollection.findOne({ _id: commentOid });
     if (!comment) return res.status(404).json({ message: "Comment not found." });
     if (comment.userId !== userId)
       return res
         .status(403)
         .json({ message: "Unauthorized. You can only delete your own reviews." });
-    await commentCollection.deleteOne({ _id: new ObjectId(id) });
+    await commentCollection.deleteOne({ _id: commentOid });
     res.status(200).json({ message: "Comment deleted successfully." });
   } catch (error) {
     res.status(500).json({ message: "Failed to delete comment." });

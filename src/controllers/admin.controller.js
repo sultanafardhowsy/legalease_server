@@ -1,38 +1,44 @@
-const { ObjectId } = require("mongodb");
+const { toObjectId } = require("../utils/helpers");
 const { userCollection, transactionCollection } = require("../config/db");
 
 // GET /api/admin/stats  (dashboard overview metrics)
 const getAdminStats = async (req, res) => {
   try {
-    const totalUsers = await userCollection.countDocuments({});
-    const totalLawyers = await userCollection.countDocuments({ role: "lawyer" });
+    const [totalUsers, totalLawyers, planRevenue, hireRevenue] = await Promise.all([
+      userCollection.countDocuments({}),
+      userCollection.countDocuments({ role: "lawyer" }),
+      // Lawyer activation fees
+      userCollection
+        .aggregate([
+          { $match: { planAmount: { $exists: true } } },
+          { $group: { _id: null, total: { $sum: "$planAmount" } } },
+        ])
+        .toArray(),
+      // Client hire payments
+      transactionCollection
+        .aggregate([{ $group: { _id: null, total: { $sum: "$amount" } } }])
+        .toArray(),
+    ]);
 
-    // Sum of all planAmount values
-    const revenueData = await userCollection
-      .aggregate([
-        { $match: { planAmount: { $exists: true } } },
-        { $group: { _id: null, totalSales: { $sum: "$planAmount" } } },
-      ])
-      .toArray();
-
-    const totalRevenue = revenueData.length > 0 ? revenueData[0].totalSales : 0;
+    const totalRevenue = (planRevenue[0]?.total || 0) + (hireRevenue[0]?.total || 0);
 
     res.json({
       totalUsers,
       totalLawyers,
-      totalRevenue: parseFloat(totalRevenue.toFixed(2)),
+      totalRevenue: Math.round(totalRevenue * 100) / 100,
       platformStanding: "Healthy",
     });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    console.error(error);
+    res.status(500).json({ success: false, message: "Failed to load stats" });
   }
 };
 
 // GET /api/admin/all-transactions
 const getAllTransactions = async (req, res) => {
   try {
-    const page = parseInt(req.query.page) || 1;
-    const limit = parseInt(req.query.limit) || 8;
+    const page = Math.max(parseInt(req.query.page) || 1, 1);
+    const limit = Math.min(Math.max(parseInt(req.query.limit) || 8, 1), 100);
     const skip = (page - 1) * limit;
 
     // 1. Lawyer activation payments
@@ -60,29 +66,34 @@ const getAllTransactions = async (req, res) => {
     // 2. Client hiring transactions
     const transactions = await transactionCollection.find({}).toArray();
 
-    const hirePayments = await Promise.all(
-      transactions.map(async (transaction) => {
-        const user = await userCollection.findOne({
-          _id: new ObjectId(transaction.userId),
-        });
-        const lawyer = await userCollection.findOne({
-          _id: new ObjectId(transaction.lawyerId),
-        });
+    // Load every referenced user in one query (was 2 queries per transaction,
+    // and one bad id used to crash the whole endpoint)
+    const ids = transactions
+      .flatMap((t) => [t.userId, t.lawyerId])
+      .map(toObjectId)
+      .filter(Boolean);
+    const people = await userCollection
+      .find({ _id: { $in: ids } }, { projection: { email: 1, role: 1 } })
+      .toArray();
+    const personById = Object.fromEntries(people.map((p) => [p._id.toString(), p]));
 
-        return {
-          _id: transaction._id,
-          paymentType: "Hire Lawyer",
-          transactionId: transaction.paymentIntentId || transaction.stripeSessionId,
-          userEmail: user?.email || "N/A",
-          userRole: user?.role || "client",
-          lawyerEmail: lawyer?.email || "N/A",
-          lawyerRole: lawyer?.role || "lawyer",
-          amount: transaction.amount,
-          status: transaction.status,
-          createdAt: transaction.createdAt,
-        };
-      }),
-    );
+    const hirePayments = transactions.map((transaction) => {
+      const user = personById[transaction.userId];
+      const lawyer = personById[transaction.lawyerId];
+
+      return {
+        _id: transaction._id,
+        paymentType: "Hire Lawyer",
+        transactionId: transaction.paymentIntentId || transaction.stripeSessionId,
+        userEmail: user?.email || "N/A",
+        userRole: user?.role || "client",
+        lawyerEmail: lawyer?.email || "N/A",
+        lawyerRole: lawyer?.role || "lawyer",
+        amount: transaction.amount,
+        status: transaction.status,
+        createdAt: transaction.createdAt,
+      };
+    });
 
     // 3. Merge and sort latest first
     const allPayments = [...hirePayments, ...activationPayments];
@@ -105,28 +116,28 @@ const getAllTransactions = async (req, res) => {
 // GET /api/admin/analytics
 const getAnalytics = async (req, res) => {
   try {
-    const totalUsers = await userCollection.countDocuments({ role: "client" });
-    const totalLawyers = await userCollection.countDocuments({ role: "lawyer" });
-    const totalHires = await transactionCollection.countDocuments();
-
-    // Revenue from hire payments
-    const hireRevenue = await transactionCollection
-      .aggregate([{ $group: { _id: null, total: { $sum: "$amount" } } }])
-      .toArray();
-
-    // Revenue from lawyer activation
-    const lawyerRevenue = await userCollection
-      .aggregate([
-        { $match: { role: "lawyer", plan: "paid" } },
-        { $group: { _id: null, total: { $sum: "$planAmount" } } },
-      ])
-      .toArray();
+    const [totalUsers, totalLawyers, totalHires, hireRevenue, lawyerRevenue] = await Promise.all([
+      userCollection.countDocuments({ role: "client" }),
+      userCollection.countDocuments({ role: "lawyer" }),
+      transactionCollection.countDocuments(),
+      // Revenue from hire payments
+      transactionCollection
+        .aggregate([{ $group: { _id: null, total: { $sum: "$amount" } } }])
+        .toArray(),
+      // Revenue from lawyer activation
+      userCollection
+        .aggregate([
+          { $match: { role: "lawyer", plan: "paid" } },
+          { $group: { _id: null, total: { $sum: "$planAmount" } } },
+        ])
+        .toArray(),
+    ]);
 
     const totalRevenue = (hireRevenue[0]?.total || 0) + (lawyerRevenue[0]?.total || 0);
 
     res.send({ totalUsers, totalLawyers, totalHires, totalRevenue });
   } catch (error) {
-    console.log(error);
+    console.error(error);
     res.status(500).send({ message: "Failed to load analytics" });
   }
 };

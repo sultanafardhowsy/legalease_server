@@ -4,13 +4,14 @@ const { sessionCollection, userCollection } = require("../config/db");
 const verifyToken = async (req, res, next) => {
   try {
     // Check Authorization header first
-    let token = req.headers.authorization?.split(" ")[1];
+    const [scheme, headerToken] = (req.headers.authorization || "").split(" ");
+    let token = scheme === "Bearer" && headerToken && headerToken !== "undefined" ? headerToken : null;
 
     // Fallback: read from Better Auth session cookie
     if (!token && req.headers.cookie) {
       const cookies = req.headers.cookie.split(";").reduce((acc, c) => {
-        const [k, v] = c.trim().split("=");
-        acc[k] = v;
+        const i = c.indexOf("=");
+        if (i > -1) acc[c.slice(0, i).trim()] = c.slice(i + 1).trim();
         return acc;
       }, {});
 

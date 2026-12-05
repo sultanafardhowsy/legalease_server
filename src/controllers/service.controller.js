@@ -1,4 +1,4 @@
-const { ObjectId } = require("mongodb");
+const { toObjectId } = require("../utils/helpers");
 const { serviceCollection, lawyerServiceCollection } = require("../config/db");
 
 // GET /api/services  (public, for dropdown)
@@ -19,13 +19,14 @@ const getLawyerServices = async (req, res) => {
       .sort({ createdAt: -1 })
       .toArray();
 
-    // Manually join with services collection
-    const enriched = await Promise.all(
-      entries.map(async (entry) => {
-        const service = await serviceCollection.findOne({ _id: new ObjectId(entry.serviceId) });
-        return { ...entry, service };
-      }),
-    );
+    // Join with services collection in one query
+    const serviceIds = entries.map((e) => toObjectId(e.serviceId)).filter(Boolean);
+    const services = await serviceCollection.find({ _id: { $in: serviceIds } }).toArray();
+    const serviceById = Object.fromEntries(services.map((s) => [s._id.toString(), s]));
+    const enriched = entries.map((entry) => ({
+      ...entry,
+      service: serviceById[entry.serviceId] || null,
+    }));
 
     res.status(200).json(enriched);
   } catch (err) {
@@ -40,10 +41,14 @@ const addLawyerService = async (req, res) => {
   if (lawyerId !== req.user._id.toString()) {
     return res.status(403).json({ message: "forbidden access" });
   }
-  if (!serviceId) {
-    return res.status(400).json({ message: "lawyerId and serviceId are required" });
+  const serviceOid = toObjectId(serviceId);
+  if (!serviceOid) {
+    return res.status(400).json({ message: "A valid serviceId is required" });
   }
   try {
+    const service = await serviceCollection.findOne({ _id: serviceOid });
+    if (!service) return res.status(404).json({ message: "Service not found" });
+
     const already = await lawyerServiceCollection.findOne({ lawyerId, serviceId });
     if (already) return res.status(409).json({ message: "Service already added" });
 
@@ -53,7 +58,6 @@ const addLawyerService = async (req, res) => {
       createdAt: new Date(),
     });
 
-    const service = await serviceCollection.findOne({ _id: new ObjectId(serviceId) });
     res.status(201).json({ _id: result.insertedId, lawyerId, serviceId, service });
   } catch (err) {
     res.status(500).json({ message: "Failed to add service" });
@@ -63,14 +67,14 @@ const addLawyerService = async (req, res) => {
 // DELETE /api/lawyer/services/:id
 const removeLawyerService = async (req, res) => {
   try {
-    const entry = await lawyerServiceCollection.findOne({ _id: new ObjectId(req.params.id) });
+    const entryOid = toObjectId(req.params.id);
+    if (!entryOid) return res.status(400).json({ message: "Invalid id" });
+    const entry = await lawyerServiceCollection.findOne({ _id: entryOid });
     if (!entry) return res.status(404).json({ message: "Service not found" });
     if (entry.lawyerId !== req.user._id.toString()) {
       return res.status(403).json({ message: "forbidden access" });
     }
-    const result = await lawyerServiceCollection.deleteOne({
-      _id: new ObjectId(req.params.id),
-    });
+    const result = await lawyerServiceCollection.deleteOne({ _id: entryOid });
     if (result.deletedCount === 0) return res.status(404).json({ message: "Service not found" });
     res.status(200).json({ message: "Service removed successfully" });
   } catch (err) {

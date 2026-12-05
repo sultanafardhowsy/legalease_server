@@ -3,10 +3,12 @@ require("dotenv").config();
 
 const app = require("./src/app");
 
-const port = process.env.PORT || 5000;
-
-app.listen(port, () => {
-  console.log(`Server listening on port ${port}`);
-});
+// On Vercel the module is imported as a handler; only open a port when run directly.
+if (require.main === module) {
+  const port = process.env.PORT || 5000;
+  app.listen(port, () => {
+    console.log(`Server listening on port ${port}`);
+  });
+}
 
 module.exports = app;
