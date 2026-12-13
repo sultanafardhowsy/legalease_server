@@ -15,6 +15,14 @@ app.use(
     credentials: true,
   }),
 );
+// Stripe webhook needs the raw body to verify its signature, so it is mounted
+// before express.json(), which would otherwise parse (and change) the body.
+app.post(
+  "/api/stripe/webhook",
+  express.raw({ type: "application/json", limit: "1mb" }),
+  require("./controllers/payment.controller").stripeWebhook,
+);
+
 app.use(express.json({ limit: "100kb" }));
 
 app.get("/", (req, res) => {
